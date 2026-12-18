@@ -1,0 +1,4 @@
+# DL3008: the packages come from the pinned Debian release (trixie-slim), and a
+# version pin of each package would break the build at every Debian update.
+ignored:
+  - DL3008
