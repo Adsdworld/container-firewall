@@ -15,6 +15,10 @@ the protected container, and it answers the allowed names only:
   the addresses of the answer in the nftables table, for the ports of that
   line, for the lifetime of the record (at least 30 seconds, and 30 more). A
   CDN that changes its addresses keeps working.
+  A name matched by `*.` or `**.` never opens an address that is not public
+  (private ranges, loopback, link-local, cloud metadata): whoever controls a
+  name under a wildcard controls its answer. To reach a private address by
+  name, write the name in full.
 - Any other name, or any other type of record (TXT, MX, HTTPS...), gets no
   answer, `internet on` or off. `docker logs` shows the names it refused, to
   know what to allow.

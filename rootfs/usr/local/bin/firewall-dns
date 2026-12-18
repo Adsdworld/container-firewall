@@ -13,6 +13,7 @@ name, or any other type of record, gets no answer.
 It runs as a user with no capability but NET_ADMIN (to fill the sets) and
 binding port 53, and it is the only user the rules let reach the DNS servers.
 """
+import ipaddress
 import socket
 import struct
 import subprocess
@@ -34,8 +35,10 @@ patterns = []  # (line number, pattern)
 ipv4 = True
 ipv6 = False
 upstreams = []
+wildcards = set()  # the numbers of the lines with a * or ** pattern
 known = {}  # (line number, address) -> when it expires
 refused = set()
+ignored = set()
 lock = threading.Lock()
 
 
@@ -50,6 +53,8 @@ def load():
             words = line.split()
             if len(words) == 4 and words[:2] == ["#", "domain"]:
                 patterns.append((int(words[2]), words[3].lower()))
+                if words[3].startswith("*"):
+                    wildcards.add(int(words[2]))
             elif len(words) == 4 and words[:2] == ["#", "resolve"]:
                 ipv4 = words[2] == "ipv4=on"
                 ipv6 = words[3] == "ipv6=on"
@@ -195,6 +200,14 @@ def remember(lines, found):
     with lock:
         for number in lines:
             for address, ttl in found:
+                # Anyone who controls a name under a wildcard controls its answer:
+                # it must not open an address inside the network (a private range,
+                # the metadata service of a cloud...). A name written in full can.
+                if number in wildcards and not ipaddress.ip_address(address).is_global:
+                    if (number, address) not in ignored:
+                        ignored.add((number, address))
+                        log("line %d: ignored %s, a wildcard does not open addresses that are not public" % (number, address))
+                    continue
                 if (number, address) not in known:
                     log("line %d: %s" % (number, address))
                 known[(number, address)] = now + max(ttl, MIN_TTL) + GRACE
