@@ -1,0 +1,10 @@
+#!/bin/bash
+# Prints the rules in force, without the addresses that firewall-resolve keeps
+# in the dyn_* sets: they change as the domains do, the rules do not.
+set -uo pipefail
+
+nft list table inet container_firewall 2> /dev/null | awk '
+    $1 == "set" { skip = ($2 ~ /^dyn_/) }
+    skip && /elements = \{/ { inside = 1 }
+    inside { if ($0 ~ /\}/) inside = 0; next }
+    { print }'

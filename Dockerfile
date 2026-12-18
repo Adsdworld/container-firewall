@@ -1,11 +1,11 @@
 FROM debian:trixie-slim
 
 RUN apt-get update \
- && apt-get install -y --no-install-recommends curl nftables socat tini util-linux \
+ && apt-get install -y --no-install-recommends curl nftables python3 socat tini util-linux \
  && rm -rf /var/lib/apt/lists/*
 
 COPY rootfs/ /
-RUN chmod 755 /usr/local/bin/entrypoint.sh /usr/local/bin/firewall-rules /usr/local/bin/firewall-check /usr/local/bin/firewall-health
+RUN chmod 755 /usr/local/bin/*
 
 ARG IMAGE_VERSION=dev
 ENV IMAGE_VERSION=$IMAGE_VERSION

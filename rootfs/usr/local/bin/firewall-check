@@ -10,9 +10,12 @@ log() {
 exec 9> "$STATE/lock"
 flock 9
 expected="$(cat "$STATE/expected")"
-if [ "$(nft list table inet container_firewall 2> /dev/null | sha256sum)" = "$expected" ]; then
+if [ -r "$STATE/dns.pid" ] && [ ! -d "/proc/$(cat "$STATE/dns.pid")" ]; then
+    log "firewall-dns is not running: no name resolves"
+    echo failed
+elif [ "$(firewall-state | sha256sum)" = "$expected" ]; then
     echo ok
-elif nft -f "$STATE/rules" && [ "$(nft list table inet container_firewall | sha256sum)" = "$expected" ]; then
+elif nft -f "$STATE/rules" && [ "$(firewall-state | sha256sum)" = "$expected" ]; then
     log "the rules in force differed from /config/config: applied again"
     echo ok
 else
