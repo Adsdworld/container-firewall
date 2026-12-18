@@ -29,6 +29,20 @@ jobs:
           bash -n rootfs/usr/local/bin/firewall-check
           sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
           shellcheck rootfs/usr/local/bin/*
+      - name: Test the comments in the rules
+        run: |
+          rules=rootfs/usr/local/bin/firewall-rules
+          printf 'ipv4 on\nipv6 off\ninternet on\nallow 10.0.0.53 udp 53\n' > plain
+          printf '# a comment\n\n  # indented\nipv4 on # after a switch\nipv6 off\ninternet on\n\nallow 10.0.0.53 udp 53 # after a rule\n' > commented
+          $rules plain /dev/null > plain.out
+          $rules commented /dev/null > commented.out
+          diff plain.out commented.out
+          grep -q 'ip daddr 10.0.0.53 udp dport { 53 } accept' commented.out
+          printf '# internet off\n' > only-comment
+          $rules only-comment /dev/null | grep -q '^        accept$'
+          printf 'internet maybe # no\n' > invalid
+          if $rules invalid /dev/null; then exit 1; fi
+          rm -f plain commented only-comment invalid ./*.out
       - name: Image name
         id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
