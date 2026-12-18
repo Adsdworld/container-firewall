@@ -1,5 +1,11 @@
 # container-firewall
 
+[![Image](https://github.com/Adsdworld/container-firewall/actions/workflows/image.yml/badge.svg?branch=main)](https://github.com/Adsdworld/container-firewall/actions/workflows/image.yml)
+[![License](https://img.shields.io/github/license/Adsdworld/container-firewall)](LICENSE)
+[![Container image](https://img.shields.io/badge/ghcr.io-container--firewall-blue?logo=docker)](https://github.com/Adsdworld/container-firewall/pkgs/container/container-firewall)
+[![OpenSSF Best Practices](https://www.bestpractices.dev/projects/18353/badge)](https://www.bestpractices.dev/projects/18353)
+[![OpenSSF Scorecard](https://api.scorecard.dev/projects/github.com/Adsdworld/container-firewall/badge)](https://scorecard.dev/viewer/?uri=github.com/Adsdworld/container-firewall)
+
 **A firewall in front of any container: it reaches only what you allow, by
 address or by domain, and cannot change the rules.**
 
