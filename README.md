@@ -155,6 +155,15 @@ belong to it, so the circuit breakers cut both directions.
 - Docker's embedded DNS (`127.0.0.11`) answers on loopback, so these rules do
   not see it: with `internet off`, should it be blocked too?
 
+## Ecosystem
+
+Part of a set of containers around [container-agent-claude](https://github.com/Adsdworld/container-agent-claude),
+which runs Claude Code as an autonomous agent in a Docker container or on Kubernetes:
+
+- [container-browser](https://github.com/Adsdworld/container-browser): a browser the agent drives, with a profile a person signs in to once
+- [container-backup](https://github.com/Adsdworld/container-backup): keeps a versioned copy of the agent's folders, out of its reach
+- [container-agent-to-agent](https://github.com/Adsdworld/container-agent-to-agent): lets other agents reach it over the A2A protocol
+
 ## License
 
 Apache-2.0
