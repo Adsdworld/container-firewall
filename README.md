@@ -22,6 +22,7 @@ allow claude.ai tcp 443           # ...but this name
 allow *.claude.ai tcp 443         # any name one label below it
 allow **.claude.ai tcp 443        # any name below it, at any depth
 allow 192.168.1.0/24 tcp 80,443   # and this local network
+allow 192.168.1.2 tcp 8888,30000-30100   # ports: a list, and ranges
 ```
 
 The container to protect, behind it:
