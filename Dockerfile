@@ -12,5 +12,5 @@ ENV IMAGE_VERSION=$IMAGE_VERSION
 
 VOLUME ["/config"]
 HEALTHCHECK --interval=10s --timeout=6s --start-period=10s --start-interval=1s --retries=1 \
-    CMD curl -fsS http://127.0.0.1/ | grep -qx Ok
+    CMD ["sh", "-c", "curl -fsS http://127.0.0.1/ | grep -qx Ok"]
 ENTRYPOINT ["/usr/bin/tini", "--", "/usr/local/bin/entrypoint.sh"]

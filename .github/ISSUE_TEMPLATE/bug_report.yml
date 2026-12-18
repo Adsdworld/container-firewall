@@ -1,0 +1,30 @@
+name: Bug report
+description: Something does not work as the documentation says
+labels: [bug]
+body:
+  - type: input
+    id: version
+    attributes:
+      label: Image version
+      description: The tag of the image, or the commit it was built from (`IMAGE_VERSION` in the container).
+    validations:
+      required: true
+  - type: textarea
+    id: config
+    attributes:
+      label: Rules
+      description: Your `config` file, with the addresses you do not want to share removed.
+      render: text
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What you did, what you expected, and what happened instead.
+    validations:
+      required: true
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: The output of `docker logs` of the firewall container.
+      render: text

@@ -3,6 +3,7 @@ name: Image
 on:
   push:
     branches: [main]
+    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -28,6 +29,10 @@ jobs:
           python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" rootfs/usr/local/bin/firewall-dns
           sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
           cd rootfs/usr/local/bin && shellcheck $scripts
+      - name: Check the Dockerfile
+        uses: hadolint/hadolint-action@v3.5.0
+        with:
+          dockerfile: Dockerfile
       - name: Test the comments in the rules
         run: |
           rules=rootfs/usr/local/bin/firewall-rules
@@ -83,7 +88,7 @@ jobs:
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
       - uses: docker/setup-buildx-action@v4
       - uses: docker/login-action@v4
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         with:
           registry: ghcr.io
           username: ${{ github.actor }}
@@ -210,15 +215,28 @@ jobs:
           sleep 5
           docker logs firewall 2>&1 | grep -q 'NET_ADMIN'
           docker rm -f firewall server
+      # main gives latest and the commit, a tag vX.Y.Z gives X.Y.Z, X.Y and X.
+      - name: Tags
+        id: meta
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
+        uses: docker/metadata-action@v6
+        with:
+          images: ${{ steps.image.outputs.name }}
+          flavor: latest=false
+          tags: |
+            type=raw,value=latest,enable={{is_default_branch}}
+            type=sha,prefix=,format=long,enable={{is_default_branch}}
+            type=semver,pattern={{version}}
+            type=semver,pattern={{major}}.{{minor}}
+            type=semver,pattern={{major}}
       - name: Push
-        if: github.ref == 'refs/heads/main'
+        if: github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v')
         uses: docker/build-push-action@v7
         with:
           context: .
           platforms: linux/amd64
           push: true
-          tags: |
-            ${{ steps.image.outputs.name }}:latest
-            ${{ steps.image.outputs.name }}:${{ github.sha }}
+          tags: ${{ steps.meta.outputs.tags }}
+          labels: ${{ steps.meta.outputs.labels }}
           build-args: IMAGE_VERSION=${{ github.sha }}
           cache-from: type=gha
