@@ -107,15 +107,19 @@ fi
 ## Rules
 
 ```
+# Switches
 ipv4 on
 ipv6 off
 internet on
+
+# Private hosts the container may reach
 allow 192.168.1.0/24 tcp 80,443
 allow 192.168.1.2 tcp 8888,30000-30100
-allow 10.0.0.53 udp 53
+allow 10.0.0.53 udp 53 # the local DNS
 ```
 
-Each line is a switch or a rule; the defaults are `ipv4 on`, `ipv6 off`,
+Each line is a switch or a rule, and `#` starts a comment that runs to the end
+of the line; blank lines are ignored. The defaults are `ipv4 on`, `ipv6 off`,
 `internet on`, and no `allow` line.
 
 - `ipv4 on|off`, `ipv6 on|off`: circuit breakers. `off` drops all traffic of
