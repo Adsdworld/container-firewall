@@ -1,0 +1,277 @@
+#!/usr/bin/env python3
+"""The only DNS server the protected container can use.
+
+It listens on 127.0.0.1:53, which /etc/resolv.conf of the shared network points
+to, and answers the names the `allow` lines name, as written in the rules
+(`# domain N PATTERN`): `claude.ai` is that name only, `*.claude.ai` any name
+one label below it, `**.claude.ai` any name below it. For these names, and for
+the A and AAAA records only, it asks the DNS servers the firewall container
+had before, then opens the addresses of the answer in the dyn_N_4 and dyn_N_6
+sets of the nftables table, which the rules of the line N point to. Any other
+name, or any other type of record, gets no answer.
+
+It runs as a user with no capability but NET_ADMIN (to fill the sets) and
+binding port 53, and it is the only user the rules let reach the DNS servers.
+"""
+import socket
+import struct
+import subprocess
+import threading
+import time
+
+NAMES = "/run/firewall/names"
+LISTEN = ("127.0.0.1", 53)
+UPSTREAM_PORT = 53
+UPSTREAM_TIMEOUT = 3
+MIN_TTL = 30
+GRACE = 30
+REFRESH = 10
+
+A, AAAA = 1, 28
+NOERROR, SERVFAIL, NXDOMAIN, NOTIMP = 0, 2, 3, 4
+
+patterns = []  # (line number, pattern)
+ipv4 = True
+ipv6 = False
+upstreams = []
+known = {}  # (line number, address) -> when it expires
+refused = set()
+lock = threading.Lock()
+
+
+def log(message):
+    print(time.strftime("%Y-%m-%dT%H:%M:%S%z"), message, flush=True)
+
+
+def load():
+    global ipv4, ipv6
+    with open(NAMES) as names:
+        for line in names:
+            words = line.split()
+            if len(words) == 4 and words[:2] == ["#", "domain"]:
+                patterns.append((int(words[2]), words[3].lower()))
+            elif len(words) == 4 and words[:2] == ["#", "resolve"]:
+                ipv4 = words[2] == "ipv4=on"
+                ipv6 = words[3] == "ipv6=on"
+    found = subprocess.run(["firewall-upstreams"], capture_output=True, text=True).stdout
+    for line in found.splitlines():
+        kind, _, server = line.partition(" ")
+        if kind == "nameserver":
+            upstreams.append(server)
+
+
+def matches(pattern, name):
+    if pattern.startswith("**."):
+        return name.endswith(pattern[2:])
+    if pattern.startswith("*."):
+        suffix = pattern[1:]
+        head = name[: -len(suffix)]
+        return name.endswith(suffix) and head != "" and "." not in head
+    return name == pattern
+
+
+def parse_question(data):
+    """(name, type, end of the question), or None when it is not a plain query."""
+    if len(data) < 12 or struct.unpack("!H", data[4:6])[0] != 1:
+        return None
+    position = 12
+    labels = []
+    while True:
+        if position >= len(data):
+            return None
+        length = data[position]
+        if length == 0:
+            position += 1
+            break
+        if length & 0xC0:
+            return None
+        labels.append(data[position + 1:position + 1 + length].decode("ascii", "replace"))
+        position += 1 + length
+    if position + 4 > len(data):
+        return None
+    qtype = struct.unpack("!H", data[position:position + 2])[0]
+    return ".".join(labels).lower(), qtype, position + 4
+
+
+def reply(query, end, rcode):
+    """An answer with no record: the question, and the code."""
+    flags = struct.unpack("!H", query[2:4])[0]
+    header = query[:2] + struct.pack("!HHHHH", 0x8000 | (flags & 0x0100) | 0x0080 | rcode, 1, 0, 0, 0)
+    return header + query[12:end]
+
+
+def skip_name(data, position):
+    while True:
+        length = data[position]
+        if length == 0:
+            return position + 1
+        if length & 0xC0 == 0xC0:
+            return position + 2
+        position += 1 + length
+
+
+def addresses(data):
+    """The (address, ttl) of the A and AAAA records in the answer section."""
+    found = []
+    try:
+        questions, answers = struct.unpack("!HH", data[4:8])
+        position = 12
+        for _ in range(questions):
+            position = skip_name(data, position) + 4
+        for _ in range(answers):
+            position = skip_name(data, position)
+            rtype, _, ttl, length = struct.unpack("!HHIH", data[position:position + 10])
+            position += 10
+            rdata = data[position:position + length]
+            position += length
+            if rtype == A and length == 4:
+                found.append((socket.inet_ntop(socket.AF_INET, rdata), ttl))
+            elif rtype == AAAA and length == 16:
+                found.append((socket.inet_ntop(socket.AF_INET6, rdata), ttl))
+    except (struct.error, IndexError):
+        pass
+    return found
+
+
+def forward(query, tcp):
+    for server in upstreams:
+        family = socket.AF_INET6 if ":" in server else socket.AF_INET
+        kind = socket.SOCK_STREAM if tcp else socket.SOCK_DGRAM
+        try:
+            with socket.socket(family, kind) as upstream:
+                upstream.settimeout(UPSTREAM_TIMEOUT)
+                if tcp:
+                    upstream.connect((server, UPSTREAM_PORT))
+                    upstream.sendall(struct.pack("!H", len(query)) + query)
+                    data = read_message(upstream)
+                else:
+                    upstream.sendto(query, (server, UPSTREAM_PORT))
+                    data = upstream.recv(65535)
+        except OSError:
+            continue
+        if data and data[:2] == query[:2]:
+            return data
+    return None
+
+
+def read_message(connection):
+    head = read_exactly(connection, 2)
+    if head is None:
+        return None
+    return read_exactly(connection, struct.unpack("!H", head)[0])
+
+
+def read_exactly(connection, size):
+    data = b""
+    while len(data) < size:
+        chunk = connection.recv(size - len(data))
+        if not chunk:
+            return None
+        data += chunk
+    return data
+
+
+def publish():
+    """Opens in the nftables sets what was answered and has not expired."""
+    now = time.time()
+    groups = {}
+    with lock:
+        for key in [key for key, expiry in known.items() if expiry <= now]:
+            del known[key]
+        for (number, address), expiry in known.items():
+            family = 6 if ":" in address else 4
+            groups.setdefault((number, family), []).append("%s timeout %ds" % (address, max(1, int(expiry - now))))
+    for (number, family), elements in groups.items():
+        done = subprocess.run(
+            ["nft", "add", "element", "inet", "container_firewall", "dyn_%d_%d" % (number, family),
+             "{ " + ", ".join(elements) + " }"],
+            capture_output=True, text=True)
+        if done.returncode != 0:
+            log("cannot open %s in dyn_%d_%d: %s" % (", ".join(elements), number, family, done.stderr.strip()))
+
+
+def remember(lines, found):
+    now = time.time()
+    with lock:
+        for number in lines:
+            for address, ttl in found:
+                if (number, address) not in known:
+                    log("line %d: %s" % (number, address))
+                known[(number, address)] = now + max(ttl, MIN_TTL) + GRACE
+    publish()
+
+
+def answer(query, tcp):
+    parsed = parse_question(query)
+    if parsed is None:
+        return None
+    name, qtype, end = parsed
+    if (struct.unpack("!H", query[2:4])[0] >> 11) & 0xF != 0:
+        return reply(query, end, NOTIMP)
+    lines = [number for number, pattern in patterns if matches(pattern, name)]
+    if not lines:
+        if name not in refused:
+            refused.add(name)
+            log("refused %s: no allow line names it" % name)
+        return reply(query, end, NXDOMAIN)
+    if qtype not in (A, AAAA) or (qtype == A and not ipv4) or (qtype == AAAA and not ipv6):
+        return reply(query, end, NOERROR)
+    response = forward(query, tcp)
+    if response is None:
+        return reply(query, end, SERVFAIL)
+    if response[3] & 0x0F == NOERROR:
+        remember(lines, addresses(response))
+    return response
+
+
+def serve_udp():
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(LISTEN)
+
+    def handle(query, client):
+        response = answer(query, False)
+        if response is not None:
+            server.sendto(response, client)
+
+    while True:
+        query, client = server.recvfrom(4096)
+        threading.Thread(target=handle, args=(query, client), daemon=True).start()
+
+
+def serve_tcp():
+    server = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    server.bind(LISTEN)
+    server.listen(16)
+
+    def handle(connection):
+        with connection:
+            connection.settimeout(10)
+            try:
+                while True:
+                    query = read_message(connection)
+                    if query is None:
+                        return
+                    response = answer(query, True)
+                    if response is None:
+                        return
+                    connection.sendall(struct.pack("!H", len(response)) + response)
+            except OSError:
+                return
+
+    while True:
+        connection, _ = server.accept()
+        threading.Thread(target=handle, args=(connection,), daemon=True).start()
+
+
+def main():
+    load()
+    log("answering %s, asking %s" % (", ".join(p for _, p in patterns), ", ".join(upstreams) or "no DNS server"))
+    threading.Thread(target=serve_tcp, daemon=True).start()
+    threading.Thread(target=serve_udp, daemon=True).start()
+    while True:
+        time.sleep(REFRESH)
+        publish()
+
+
+main()

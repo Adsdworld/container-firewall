@@ -1,0 +1,28 @@
+#!/bin/bash
+# Prints the DNS servers the firewall container had before it replaced its
+# resolv.conf: "nameserver ADDRESS" for each nameserver line, and "ext ADDRESS"
+# for each address of Docker's "# ExtServers: [...]" comment (the resolvers
+# Docker's embedded DNS forwards to). The lines the firewall kept as
+# "# original ..." count as the originals.
+set -euo pipefail
+
+file="${1:-/etc/resolv.conf}"
+[ -r "$file" ] || exit 0
+
+while IFS= read -r line || [ -n "$line" ]; do
+    case "$line" in
+        *"# container-firewall"*) continue ;;
+    esac
+    line="${line#\# original }"
+    case "$line" in
+        nameserver\ *)
+            read -r _ server _ <<< "$line"
+            echo "nameserver $server"
+            ;;
+        *ExtServers*)
+            for address in $(grep -oE '[0-9]+(\.[0-9]+){3}' <<< "$line" || true); do
+                echo "ext $address"
+            done
+            ;;
+    esac
+done < "$file"

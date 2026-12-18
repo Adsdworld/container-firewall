@@ -23,12 +23,11 @@ jobs:
       - uses: actions/checkout@v7
       - name: Check the scripts
         run: |
-          bash -n rootfs/usr/local/bin/entrypoint.sh
-          bash -n rootfs/usr/local/bin/firewall-rules
-          bash -n rootfs/usr/local/bin/firewall-health
-          bash -n rootfs/usr/local/bin/firewall-check
+          scripts="entrypoint.sh firewall-check firewall-health firewall-rules firewall-state firewall-upstreams"
+          for script in $scripts; do bash -n "rootfs/usr/local/bin/$script"; done
+          python3 -c "import ast, sys; ast.parse(open(sys.argv[1]).read())" rootfs/usr/local/bin/firewall-dns
           sudo apt-get update && sudo apt-get install -y --no-install-recommends shellcheck
-          shellcheck rootfs/usr/local/bin/*
+          cd rootfs/usr/local/bin && shellcheck $scripts
       - name: Test the comments in the rules
         run: |
           rules=rootfs/usr/local/bin/firewall-rules
@@ -43,6 +42,36 @@ jobs:
           printf 'internet maybe # no\n' > invalid
           if $rules invalid /dev/null; then exit 1; fi
           rm -f plain commented only-comment invalid ./*.out
+      - name: Test the domains in the rules
+        run: |
+          rules=rootfs/usr/local/bin/firewall-rules
+          printf 'internet off\nallow claude.ai tcp 443\nallow *.claude.ai tcp 443\nallow **.claude.ai tcp 443,8443\nallow Example.COM udp 53\n' > domains
+          $rules domains /dev/null > domains.out
+          grep -Fx '# domain 1 claude.ai' domains.out
+          grep -Fx '# domain 2 *.claude.ai' domains.out
+          grep -Fx '# domain 3 **.claude.ai' domains.out
+          grep -Fx '# domain 4 example.com' domains.out
+          grep -q 'ip daddr @dyn_1_4 tcp dport { 443 } accept' domains.out
+          grep -q 'ip6 daddr @dyn_3_6 tcp dport { 443, 8443 } accept' domains.out
+          grep -q 'set dyn_4_6 {' domains.out
+          grep -q 'ip daddr 127.0.0.11 meta skuid != 65533 reject' domains.out
+          printf 'internet on\nallow 10.0.0.53 udp 53\n' > plain
+          $rules plain /dev/null > plain.out
+          if grep -q -e 127.0.0.11 -e dyn_ -e '^# domain' plain.out; then exit 1; fi
+          printf 'internet off\n' > off
+          $rules off /dev/null | grep -q 'ip daddr 127.0.0.11 meta skuid != 65533 reject'
+          printf 'internet off\nallow 127.0.0.11 udp 53\n' > embedded
+          if $rules embedded /dev/null | grep -q 'meta skuid != 65533 reject'; then exit 1; fi
+          printf 'nameserver 127.0.0.11\n# ExtServers: [host(10.1.2.3)]\nnameserver 10.9.9.9\n' > resolv.conf
+          $rules domains resolv.conf > resolv.out
+          grep -q 'meta skuid 65533 ip daddr 10.9.9.9 meta l4proto { tcp, udp } th dport 53 accept' resolv.out
+          grep -q 'meta skuid 0 ip daddr 10.1.2.3 meta l4proto { tcp, udp } th dport 53 accept' resolv.out
+          for bad in 'allow claude.ai tcp' 'allow claude..ai tcp 443' 'allow .claude.ai tcp 443' 'allow *claude.ai tcp 443' \
+              'allow ***.claude.ai tcp 443' 'allow 1.2.3 tcp 443' 'allow claude.ai- tcp 443' 'allow claude.ai icmp 443'; do
+            printf '%s\n' "$bad" > invalid
+            if $rules invalid /dev/null 2> /dev/null; then echo "accepted: $bad"; exit 1; fi
+          done
+          rm -f domains plain off embedded invalid resolv.conf ./*.out
       - name: Image name
         id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
@@ -74,7 +103,7 @@ jobs:
           start() {
             docker rm -f firewall protected > /dev/null 2>&1 || true
             mkdir -p config && printf "$1" > config/config
-            docker run -d --name firewall --cap-add NET_ADMIN \
+            docker run -d --name firewall --cap-add NET_ADMIN ${FIREWALL_NETWORK:+--network "$FIREWALL_NETWORK"} \
               -v "$PWD/config:/config:ro" container-firewall:test
             for _ in $(seq 30); do
               [ "$(docker inspect -f '{{.State.Health.Status}}' firewall)" = healthy ] && break
@@ -124,7 +153,35 @@ jobs:
           test "$(docker exec protected curl -fsS http://127.0.0.1/)" = Ok
           blocked 1.1.1.1 443
 
+          # Names: only the allowed domains resolve, through the firewall.
+          docker network create fwnet
+          docker network connect --alias backend.wild.test --alias a.backend.wild.test fwnet server
+          FIREWALL_NETWORK=fwnet start "internet off\nallow server tcp 8080\nallow *.wild.test tcp 8080\n"
+          test "$(docker exec protected curl -fsS http://127.0.0.1/)" = Ok
+          docker exec protected grep -q '^nameserver 127.0.0.1 # container-firewall$' /etc/resolv.conf
+          docker exec protected getent hosts server
+          test "$(docker exec protected curl -fsS http://127.0.0.1/)" = Ok
+          reachable server 8080
+          blocked server 9090
+          docker exec protected getent hosts backend.wild.test
+          reachable backend.wild.test 8080
+          if docker exec protected getent hosts a.backend.wild.test; then echo "*. matched two labels"; exit 1; fi
+          if docker exec protected getent hosts example.com; then echo "a name that is not allowed resolves"; exit 1; fi
+          blocked 1.1.1.1 443
+          if docker exec protected python3 -c "
+          import socket
+          s = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+          s.settimeout(2)
+          s.sendto(bytes.fromhex('abcd01000001000000000000') + b'\\x06server\\x00\\x00\\x01\\x00\\x01', ('127.0.0.11', 53))
+          s.recv(512)"; then echo "the embedded DNS answers the protected container"; exit 1; fi
+          docker logs firewall 2>&1 | grep -q 'refused example.com'
+          docker exec firewall nft delete table inet container_firewall
+          test "$(docker exec protected curl -fsS http://127.0.0.1/)" = Ok
+          for _ in $(seq 20); do reachable server 8080 && break; sleep 1; done
+          reachable server 8080
           docker rm -f firewall protected
+          docker network rm fwnet
+
           printf 'internet maybe\n' > config/config
           docker run -d --name firewall --cap-add NET_ADMIN -v "$PWD/config:/config:ro" container-firewall:test
           sleep 5

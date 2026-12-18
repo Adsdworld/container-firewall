@@ -15,7 +15,8 @@ any container.
 
 - It applies the rules of `/config/config`, mounted read-only, and drops
   everything else.
-- Once the rules are applied, two processes stay:
+- Once the rules are applied, two processes stay (three with domains, see
+  [Names](#names)):
   - the checker, root with no capability but `NET_ADMIN`, listening only on a
     Unix socket inside this container: on each request it compares the rules
     in force with the ones it applied, applies them again when they differ,
@@ -116,6 +117,11 @@ internet on
 allow 192.168.1.0/24 tcp 80,443
 allow 192.168.1.2 tcp 8888,30000-30100
 allow 10.0.0.53 udp 53 # the local DNS
+
+# Hosts by name
+allow claude.ai tcp 443 # that name only
+allow *.claude.ai tcp 443 # one label below: www.claude.ai, not a.b.claude.ai
+allow **.claude.ai tcp 443 # any depth below: a.b.claude.ai, not claude.ai itself
 ```
 
 Each line is a switch or a rule, and `#` starts a comment that runs to the end
@@ -125,12 +131,18 @@ of the line; blank lines are ignored. The defaults are `ipv4 on`, `ipv6 off`,
 - `ipv4 on|off`, `ipv6 on|off`: circuit breakers. `off` drops all traffic of
   that protocol, whatever the other lines say, except on loopback.
 - `internet on`: any address outside the private ranges is reachable, and so
-  are the DNS servers the container uses.
+  are the DNS servers the container uses (unless a line names a domain, see
+  [Names](#names)).
 - `internet off`: no address outside the private ranges is reachable, and no
-  DNS server either, unless an `allow` line names it. No exception for any
-  provider.
+  DNS server either, Docker's embedded DNS included, unless an `allow` line
+  names it. No exception for any provider.
 - `allow <address or range> <tcp|udp> <ports>`: on the private ranges, only
   these are reachable, whether the internet is on or off.
+- `allow <domain> <tcp|udp> <ports>`: the same, for what the name resolves to.
+  `claude.ai` is that name only; `*.claude.ai` is any name one label below
+  it; `**.claude.ai` is any name below it, at any depth, but not `claude.ai`
+  itself. A name can be the one of another container, such as a Compose
+  service.
 - Everything else is dropped.
 - [`examples/config`](examples/config) is a complete file.
 
@@ -143,6 +155,45 @@ The firewall only sees direct connections: an allowed host that reaches the
 internet itself (a proxy, an MCP server fetching web pages) is a way out it
 cannot close.
 
+## Names
+
+As soon as one `allow` line names a domain, the firewall is the DNS server of
+the protected container, and it answers the allowed names only:
+
+- `/etc/resolv.conf`, which the protected container shares with the firewall,
+  points to `firewall-dns`, a small resolver in this container. The lines it
+  had stay in the file as comments, and the resolver reads them back.
+- For a name an `allow` line matches, and for A and AAAA records only,
+  `firewall-dns` asks the DNS servers this container had, answers, and opens
+  the addresses of the answer in the nftables table, for the ports of that
+  line, for the lifetime of the record (at least 30 seconds, and 30 more). No
+  address is written in the file, and a CDN that changes its addresses keeps
+  working.
+- Any other name, or any other type of record (TXT, MX, HTTPS...), gets no
+  answer, `internet on` or off. `docker logs` shows the names it refused, to
+  know what to allow.
+- `firewall-dns` runs as user 65533 with no capability but `NET_ADMIN`, to
+  fill the sets, and binding port 53. It is the only user the rules let reach
+  the DNS servers, and the only one that reaches Docker's embedded DNS
+  (`127.0.0.11`), which would otherwise answer any name the host's resolvers
+  do. If it stops, the health check fails.
+
+What this does not cover:
+
+- A name is a way to talk to its DNS server: a process that puts data in the
+  labels of an allowed name (`<data>.claude.ai`) sends it to the DNS servers
+  of that domain. Only allow domains whose DNS you trust, and prefer exact
+  names to `*.` and `**.`.
+- Names that share an address (a CDN) share it: while it is open, the other
+  sites on it are reachable too.
+- The protected container must not run as root with `CAP_SETUID`: it could
+  become user 65533. A root process also reaches the resolvers Docker's
+  embedded DNS forwards to (`# ExtServers` in `resolv.conf`).
+- It needs the `resolv.conf` to be shared. Docker does it with `--network
+  container:`; in a pod, each container gets the same file from the kubelet,
+  which was not checked. If this container cannot write it, it says so and
+  the protected container keeps its DNS server.
+
 ## How it works
 
 `firewall-rules` turns the file into an nftables table, `inet
@@ -150,10 +201,9 @@ container_firewall`, with a single `output` chain whose policy is `drop`.
 Only outgoing traffic is filtered: the replies to an incoming connection
 belong to it, so the circuit breakers cut both directions.
 
-## Open questions
-
-- Docker's embedded DNS (`127.0.0.11`) answers on loopback, so these rules do
-  not see it: with `internet off`, should it be blocked too?
+Each domain line has two sets in that table, `dyn_N_4` and `dyn_N_6`, which
+the rule of the line points to and `firewall-dns` fills. Their content is not
+part of what the checker compares with the rules it applied.
 
 ## Ecosystem
 
