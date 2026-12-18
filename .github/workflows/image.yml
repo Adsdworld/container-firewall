@@ -179,7 +179,13 @@ jobs:
           test "$(docker exec protected curl -fsS http://127.0.0.1/)" = Ok
           for _ in $(seq 20); do reachable server 8080 && break; sleep 1; done
           reachable server 8080
+          docker exec firewall sh -c 'grep -e Name -e VmRSS /proc/$(cat /run/firewall/dns.pid)/status'
+          docker image inspect -f 'image: {{.Size}} bytes' container-firewall:test
+          if docker pull -q ghcr.io/adsdworld/container-firewall:latest > /dev/null 2>&1; then
+            docker image inspect -f 'before: {{.Size}} bytes' ghcr.io/adsdworld/container-firewall:latest
+          fi
           docker rm -f firewall protected
+          docker network disconnect fwnet server
           docker network rm fwnet
 
           printf 'internet maybe\n' > config/config
