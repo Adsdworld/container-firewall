@@ -162,7 +162,7 @@ jobs:
           # Names: only the allowed domains resolve, through the firewall.
           docker network create fwnet
           docker network connect --alias backend.wild.test --alias a.backend.wild.test --alias c.wild.test fwnet server
-          FIREWALL_NETWORK=fwnet start "internet off\nallow server tcp 8080\nallow backend.wild.test tcp 8080\nallow *.wild.test tcp 8080\n"
+          FIREWALL_NETWORK=fwnet start "internet off\nallow server tcp 8080\nallow backend.wild.test tcp 8080\nallow *.wild.test tcp 9090\n"
           test "$(docker exec protected curl -fsS http://127.0.0.1/)" = Ok
           docker exec protected grep -q '^nameserver 127.0.0.1 # container-firewall$' /etc/resolv.conf
           docker exec protected getent hosts server
@@ -171,9 +171,9 @@ jobs:
           blocked server 9090
           docker exec protected getent hosts backend.wild.test
           reachable backend.wild.test 8080
-          # c.wild.test matches the wildcard only, which does not open a private address.
+          # c.wild.test matches the wildcard only (port 9090), which does not open a private address.
           docker exec protected getent hosts c.wild.test
-          blocked c.wild.test 8080
+          blocked c.wild.test 9090
           docker logs firewall 2>&1 | grep -q 'ignored 172\.'
           if docker exec protected getent hosts a.backend.wild.test; then echo "*. matched two labels"; exit 1; fi
           if docker exec protected getent hosts example.com; then echo "a name that is not allowed resolves"; exit 1; fi
