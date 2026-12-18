@@ -46,7 +46,8 @@ jobs:
         run: |
           rules=rootfs/usr/local/bin/firewall-rules
           printf 'internet off\nallow claude.ai tcp 443\nallow *.claude.ai tcp 443\nallow **.claude.ai tcp 443,8443\nallow Example.COM udp 53\n' > domains
-          $rules domains /dev/null > domains.out
+          printf 'nameserver 127.0.0.11\n# ExtServers: [host(10.1.2.3)]\nnameserver 10.9.9.9\n' > resolv.conf
+          $rules domains resolv.conf > domains.out
           grep -Fx '# domain 1 claude.ai' domains.out
           grep -Fx '# domain 2 *.claude.ai' domains.out
           grep -Fx '# domain 3 **.claude.ai' domains.out
@@ -56,22 +57,27 @@ jobs:
           grep -q 'set dyn_4_6 {' domains.out
           grep -q 'ip daddr 127.0.0.11 meta skuid != 65533 reject' domains.out
           printf 'internet on\nallow 10.0.0.53 udp 53\n' > plain
-          $rules plain /dev/null > plain.out
-          if grep -q -e 127.0.0.11 -e dyn_ -e '^# domain' plain.out; then exit 1; fi
+          $rules plain resolv.conf > plain.out
+          if grep -q -e 'reject' -e dyn_ -e '^# domain' plain.out; then exit 1; fi
           printf 'internet off\n' > off
-          $rules off /dev/null | grep -q 'ip daddr 127.0.0.11 meta skuid != 65533 reject'
+          $rules off resolv.conf | grep -q 'ip daddr 127.0.0.11 meta skuid != 65533 reject'
           printf 'internet off\nallow 127.0.0.11 udp 53\n' > embedded
-          if $rules embedded /dev/null | grep -q 'meta skuid != 65533 reject'; then exit 1; fi
-          printf 'nameserver 127.0.0.11\n# ExtServers: [host(10.1.2.3)]\nnameserver 10.9.9.9\n' > resolv.conf
-          $rules domains resolv.conf > resolv.out
-          grep -q 'meta skuid 65533 ip daddr 10.9.9.9 meta l4proto { tcp, udp } th dport 53 accept' resolv.out
-          grep -q 'meta skuid 0 ip daddr 10.1.2.3 meta l4proto { tcp, udp } th dport 53 accept' resolv.out
+          if $rules embedded resolv.conf | grep -q 'reject'; then exit 1; fi
+          # Other engines: a DNS server that is not on loopback, or firewall-dns itself, is not rejected.
+          printf 'nameserver 10.89.0.1\n' > other.conf
+          printf 'nameserver 127.0.0.1\n' > self.conf
+          for conf in other.conf self.conf /dev/null; do
+            if $rules off $conf | grep -q 'reject'; then echo "rejected with $conf"; exit 1; fi
+          done
+          $rules domains other.conf | grep -q 'meta skuid 65533 ip daddr 10.89.0.1 meta l4proto { tcp, udp } th dport 53 accept'
+          grep -q 'meta skuid 65533 ip daddr 10.9.9.9 meta l4proto { tcp, udp } th dport 53 accept' domains.out
+          grep -q 'meta skuid 0 ip daddr 10.1.2.3 meta l4proto { tcp, udp } th dport 53 accept' domains.out
           for bad in 'allow claude.ai tcp' 'allow claude..ai tcp 443' 'allow .claude.ai tcp 443' 'allow *claude.ai tcp 443' \
               'allow ***.claude.ai tcp 443' 'allow 1.2.3 tcp 443' 'allow claude.ai- tcp 443' 'allow claude.ai icmp 443'; do
             printf '%s\n' "$bad" > invalid
             if $rules invalid /dev/null 2> /dev/null; then echo "accepted: $bad"; exit 1; fi
           done
-          rm -f domains plain off embedded invalid resolv.conf ./*.out
+          rm -f domains plain off embedded invalid resolv.conf other.conf self.conf ./*.out
       - name: Image name
         id: image
         run: echo "name=ghcr.io/${GITHUB_REPOSITORY,,}" >> "$GITHUB_OUTPUT"
